@@ -9,6 +9,7 @@ subroutine poisson(n)
 ! Then the Jacobi SOR method is applied to odd squares (using the updated values of the even squares)
 
     use vars
+    use parallel
     implicit none
 
     integer :: n, it
@@ -42,7 +43,7 @@ subroutine poisson(n)
 
         !update even squares
         !$OMP DO PRIVATE(i,j)
-        do j=1,ny
+        do j=jlo,jhi
             do i=1,nx
                 if (mask(i,j) .eq. 0) then
                     if (mod(i+j,2) .eq. 0) then
@@ -55,9 +56,12 @@ subroutine poisson(n)
         enddo
         !$OMP END DO
 
+        !odd squares are updated from their neighbours, some on other processes
+        call haloswap(psi)
+
         !update odd squares
         !$OMP DO PRIVATE(i,j)
-        do j=1,ny
+        do j=jlo,jhi
             do i=1,nx
                 if (mask(i,j) .eq. 0) then
                     if (mod(i+j,2) .eq. 1) then
@@ -72,17 +76,18 @@ subroutine poisson(n)
 
         !apply right boundary condition
         !$OMP DO PRIVATE(j)
-        do j=1,ny
+        do j=jlo,jhi
             psi(nx+1,j) = 2.*psi(nx,j) - psi(nx-1,j)
         enddo
         !$OMP END DO
 
         !$OMP SINGLE
         !apply top/bottom boundary conditions
-        psi(:,0) = 2*psi(:,1) - psi(:,2)
-        psi(:,ny+1) = 2*psi(:,ny) - psi(:,ny-1)
+        if (jlo .eq. 1) psi(:,0) = 2*psi(:,1) - psi(:,2)
+        if (jhi .eq. ny) psi(:,ny+1) = 2*psi(:,ny) - psi(:,ny-1)
         !$OMP END SINGLE
-        !$OMP BARRIER
+
+        call haloswap(psi)
 
     enddo
 

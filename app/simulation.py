@@ -112,8 +112,7 @@ def solver_threads():
 def solver_cpus():
     """CPUs that the solver's threads are pinned to, one thread on each.
 
-    Pinning stops Linux moving threads around, so the CPU load window can show
-    just these CPUs. Returns None, and leaves placement to OpenMP, if
+    Pinning stops Linux moving threads around between CPUs. Returns None, and leaves placement to OpenMP, if
     OMP_PLACES is set or there are more threads than CPUs.
     """
     if "OMP_PLACES" in os.environ:

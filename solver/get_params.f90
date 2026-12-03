@@ -10,41 +10,41 @@ subroutine get_params()
 
         read(10,nml=gridparams,IOSTAT=io)
         if (io .eq. 0) then
-            print*, "Read in grid parameters"
+            if (rank .eq. 0) print*, "Read in grid parameters"
         else
-            print*, "No grid parameters defined. Using defaults"
+            if (rank .eq. 0) print*, "No grid parameters defined. Using defaults"
         endif
 
         rewind (unit=10)
 
         read(10,nml=shapeparams,IOSTAT=io)
         if (io .eq. 0) then
-            print*, "Read in shape parameters"
+            if (rank .eq. 0) print*, "Read in shape parameters"
             !write(*,nml=shapeparams)
         else
-            print*, "WARNING: No shape parameters defined. Using defaults"
+            if (rank .eq. 0) print*, "WARNING: No shape parameters defined. Using defaults"
         endif
 
         rewind (unit=10)
 
         read(10,nml=mediumparams,IOSTAT=io)
         if (io .eq. 0) then
-            print*, "Read in medium parameters"
+            if (rank .eq. 0) print*, "Read in medium parameters"
         else
-            print*, "WARNING: No medium parameters defined. Using defaults"
+            if (rank .eq. 0) print*, "WARNING: No medium parameters defined. Using defaults"
         endif
 
         rewind (unit=10)
 
         read(10,nml=vortparams,IOSTAT=io)
         if (io .eq. 0) then
-            print*, "Read in vorticity parameters"
+            if (rank .eq. 0) print*, "Read in vorticity parameters"
         else
-            print*, "WARNING: No vorticity parameters defined. Using defaults"
+            if (rank .eq. 0) print*, "WARNING: No vorticity parameters defined. Using defaults"
         endif
 
     else
-        print*, "WARNING: No parameter file found. Using default parameters."
+        if (rank .eq. 0) print*, "WARNING: No parameter file found. Using default parameters."
     endif
     close(10)
 

@@ -1,3 +1,29 @@
+subroutine output(fname)
+!gathers the results on rank 0, which writes them to a file
+    use vars
+    use parallel
+    implicit none
+
+    character (len=*) :: fname
+    integer :: mylo, myhi
+
+    call gather_rows(psi)
+    call gather_rows(vort)
+
+    if (rank .eq. 0) then
+        !rank 0 now has every row, so works on all of them for the output
+        mylo = jlo
+        myhi = jhi
+        jlo = 1
+        jhi = ny
+        call writetofile(fname)
+        jlo = mylo
+        jhi = myhi
+    endif
+
+end subroutine
+
+
 subroutine writetofile(fname)
 !writes the results of the simulation to a binary file
 !also calculates the pressure and ram pressure forces on the object

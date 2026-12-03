@@ -18,6 +18,11 @@ implicit none
     real, parameter :: xrange(2) = (/ -2., 2. /)
     real, parameter :: yrange(2) = (/ -2., 2. /)
 
+    !parallel decomposition: each MPI rank updates rows jlo to jhi of the grid,
+    !and keeps a copy of the whole grid so that setup and output stay simple
+    integer :: rank = 0, nranks = 1
+    integer :: jlo = 1, jhi = 576
+
     !grid spacing in "real" units
     real :: dxx, dyy
 

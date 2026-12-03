@@ -12,9 +12,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 
-import cpu_window
 import flight
 import range_window
+import remote
 import simulation
 import takeoff_window
 from timers import Timers
@@ -33,6 +33,162 @@ class Solver(unittest.TestCase):
         self.assertAlmostEqual(float(r.lift), 619.602417, places=2)
         self.assertAlmostEqual(float(r.drag), 36.7750778, places=3)
         self.assertAlmostEqual(float(r.c_lift), 0.638808906, places=5)
+
+
+MPI_SOLVER = simulation.SOLVER.parent / "windtunnel-mpi"
+
+# Stands in for ssh by running the remote command on this machine
+FAKE_SSH = "/bin/sh -c 'shift; exec \"$@\"' fake-ssh"
+
+# Stands in for Slurm's sbatch --wait by running the job straight away
+FAKE_SBATCH = """#!/bin/sh
+for arg; do
+    case "$arg" in
+        --chdir=*) cd "${arg#--chdir=}" ;;
+        --output=*) output="${arg#--output=}" ;;
+    esac
+done
+eval "script=\\${$#}"
+bash "$script" > "$output" 2>&1
+"""
+
+
+class Remote(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="wing-demo-test-"))
+        self.addCleanup(__import__("shutil").rmtree, self.home, ignore_errors=True)
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "sbatch").write_text(FAKE_SBATCH)
+        (bin_dir / "sbatch").chmod(0o755)
+        (bin_dir / "srun").write_text('#!/bin/sh\nexec "$@"\n')
+        (bin_dir / "srun").chmod(0o755)
+
+    def settings(self, **options):
+        defaults = dict(
+            host="example",
+            solver=str(simulation.SOLVER),
+            directory=str(self.home / "runs"),
+            setup=f"export PATH={self.home / 'bin'}:$PATH",
+            launch="",
+            ssh=FAKE_SSH,
+            ssh_options="",
+        )
+        return remote.RemoteSettings(**{**defaults, **options})
+
+    def solve(self, settings, accuracy=0.25):
+        run = remote.RemoteSolverRun(settings, simulation.solver_config(5.0, 0.05, 0.12, accuracy))
+        while not run.finished():
+            time.sleep(0.05)
+        return run.results()
+
+    def assert_cleaned_up(self):
+        self.assertEqual(list((self.home / "runs").iterdir()), [])
+
+    def test_mpiexec(self):
+        r = self.solve(self.settings(launcher="mpiexec"))
+        self.assertEqual(r.speed.shape, (144, 144))
+        self.assert_cleaned_up()
+
+    def test_same_results_as_running_here(self):
+        r = self.solve(self.settings(), accuracy=1.0)
+        self.assertAlmostEqual(float(r.lift), 619.602417, places=2)
+
+    @unittest.skipUnless(MPI_SOLVER.exists(), "Needs the MPI solver: make -C solver mpi")
+    def test_mpi_solver(self):
+        settings = self.settings(
+            solver=str(MPI_SOLVER), processes=2, threads=2, launch="mpiexec --bind-to none -n {processes}"
+        )
+        self.assertEqual(float(self.solve(settings).lift), float(solve(5.0, 0.05, 0.12, 0.25).lift))
+        self.assert_cleaned_up()
+
+    def test_slurm(self):
+        r = self.solve(self.settings(launcher="slurm"))
+        self.assertEqual(r.speed.shape, (144, 144))
+        self.assert_cleaned_up()
+
+    def test_login_messages_are_ignored(self):
+        r = self.solve(self.settings(setup=f"echo Welcome to the cluster; echo Welcome >&2"))
+        self.assertEqual(r.speed.shape, (144, 144))
+
+    def test_solver_failure_shows_its_log(self):
+        with self.assertRaisesRegex(RuntimeError, "Solver failed"):
+            self.solve(self.settings(solver="/bin/false"))
+        self.assert_cleaned_up()
+
+    def test_ssh_failure(self):
+        with self.assertRaisesRegex(RuntimeError, "failed"):
+            self.solve(self.settings(ssh="/bin/false"))
+
+    def test_cancel_stops_the_solver(self):
+        settings = self.settings()
+        run = remote.RemoteSolverRun(settings, simulation.solver_config(5.0, 0.05, 0.12, 4.0))
+        while not (self.home / "runs" / run.name / "pid").exists():
+            time.sleep(0.05)
+        pid = int((self.home / "runs" / run.name / "pid").read_text())
+        run.cleanup()
+        for _ in range(100):
+            if not (self.home / "runs" / run.name).exists() and not Path(f"/proc/{pid}").exists():
+                break
+            time.sleep(0.05)
+        self.assertFalse(Path(f"/proc/{pid}").exists())
+        self.assert_cleaned_up()
+
+    def test_default_launch_commands(self):
+        self.assertEqual(self.settings(launch=None, processes=4).launch, "mpiexec -n 4")
+        self.assertEqual(self.settings(launch=None, launcher="slurm").launch, "srun")
+
+    def test_mpiexec_options(self):
+        settings = self.settings(
+            launch=None, processes=4, threads=2, mpiexec_options="--hostfile ~/machines -x T={threads}"
+        )
+        self.assertEqual(settings.launch, "mpiexec -n 4 --hostfile ~/machines -x T=2")
+        self.assertIn("mpiexec -n 4 --hostfile ~/machines -x T=2 " + settings.solver, remote.run_script(settings, "x", ""))
+
+    @unittest.skipUnless(MPI_SOLVER.exists(), "Needs the MPI solver: make -C solver mpi")
+    def test_mpiexec_options_are_passed_to_mpiexec(self):
+        hostfile = self.home / "machines"
+        hostfile.write_text("localhost slots=2\n")
+        settings = self.settings(
+            solver=str(MPI_SOLVER), launch=None, processes=2, threads=1, mpiexec_options=f"--hostfile {hostfile}"
+        )
+        self.assertEqual(self.solve(settings).speed.shape, (144, 144))
+
+    def test_mpiexec_options_need_mpiexec(self):
+        with self.assertRaisesRegex(ValueError, "mpiexec_options"):
+            self.settings(launcher="slurm", mpiexec_options="--hostfile x")
+
+    def test_example_settings_load(self):
+        settings = remote.RemoteSettings.load(Path(__file__).resolve().parent.parent / "remote.example.ini")
+        self.assertEqual(settings.launcher, "mpiexec")
+        self.assertEqual(settings.ssh_command()[-3:], ["bash", "-l", "-s"])
+
+    def test_unknown_settings_are_reported(self):
+        path = self.home / "bad.ini"
+        path.write_text("[remote]\nhost = x\nsolver = y\nthreds = 4\n")
+        with self.assertRaisesRegex(ValueError, "threds"):
+            remote.RemoteSettings.load(path)
+
+
+
+@unittest.skipUnless(MPI_SOLVER.exists(), "Needs the MPI solver: make -C solver mpi")
+class Mpi(unittest.TestCase):
+    """Splitting the grid between processes must not change the answer."""
+
+    def run_solver(self, command, folder):
+        (folder / "config.txt").write_text(simulation.solver_config(5.0, 0.05, 0.12, 0.25))
+        env = {**__import__("os").environ, "OMP_NUM_THREADS": "2"}
+        __import__("subprocess").run(command, cwd=folder, env=env, check=True, capture_output=True)
+        return (folder / "potential.dat").read_bytes()
+
+    def test_same_results_as_without_mpi(self):
+        folder = Path(tempfile.mkdtemp(prefix="wing-demo-test-"))
+        self.addCleanup(__import__("shutil").rmtree, folder, ignore_errors=True)
+        serial = self.run_solver([str(simulation.SOLVER)], folder)
+        for processes in (1, 3):
+            with self.subTest(processes=processes):
+                command = ["mpiexec", "--oversubscribe", "--bind-to", "none", "-n", str(processes), str(MPI_SOLVER)]
+                self.assertEqual(self.run_solver(command, folder), serial)
 
 
 class Accuracy(unittest.TestCase):
@@ -172,24 +328,6 @@ class TimerTests(unittest.TestCase):
         self.assertEqual(self.calls, ["reported"])
 
 
-class CpuLoad(unittest.TestCase):
-    def test_reads_each_cpu_but_not_the_total(self):
-        with tempfile.NamedTemporaryFile("w") as f:
-            f.write("cpu  9 0 0 9 0 0 0 0 0 0\ncpu0 1 2 3 40 5 6 7 8 0 0\ncpu1 0 0 0 10 0 0 0 0 0 0\nintr 5\n")
-            f.flush()
-            self.assertEqual(cpu_window.read_cpu_times(f.name), {"cpu0": (27, 72), "cpu1": (0, 10)})
-
-    def test_load_is_the_busy_fraction_since_the_last_reading(self):
-        loads = cpu_window.cpu_loads({"cpu0": (10, 100), "cpu1": (0, 100)}, {"cpu0": (30, 120), "cpu1": (0, 120)})
-        self.assertEqual(loads, {"cpu0": 1.0, "cpu1": 0.0})
-
-    def test_no_time_passing_is_no_load(self):
-        self.assertEqual(cpu_window.cpu_loads({"cpu0": (5, 9)}, {"cpu0": (5, 9)}), {"cpu0": 0.0})
-
-    def test_this_machine_has_cpus(self):
-        self.assertTrue(cpu_window.read_cpu_times())
-
-
 class Pinning(unittest.TestCase):
     def test_one_cpu_per_thread(self):
         cpus = simulation.solver_cpus()
@@ -204,31 +342,6 @@ class Pinning(unittest.TestCase):
     def test_too_many_threads_are_not_pinned(self):
         with unittest.mock.patch.dict("os.environ", {"OMP_NUM_THREADS": "1000"}):
             self.assertIsNone(simulation.solver_cpus())
-
-
-class CpuWindowTests(unittest.TestCase):
-    def test_shows_only_the_chosen_cpus(self):
-        try:
-            root = tk.Tk()
-        except tk.TclError:
-            self.skipTest("Needs a display")
-        self.addCleanup(root.destroy)
-        window = cpu_window.CpuWindow(root, Timers(root), "2", [0, 1], lambda: None)
-        self.assertEqual(list(window.bars), ["cpu0", "cpu1"])
-        window.sample()
-        window.close()
-
-    def test_window_closes_itself_after_the_solver_finishes(self):
-        try:
-            root = tk.Tk()
-        except tk.TclError:
-            self.skipTest("Needs a display")
-        self.addCleanup(root.destroy)
-        closed = []
-        window = cpu_window.CpuWindow(root, Timers(root), "8", None, lambda: (closed.append(True), root.quit()))
-        window.timers.after(300, window.finish)
-        root.mainloop()
-        self.assertEqual(closed, [True])
 
 
 class TakeoffWindowTests(unittest.TestCase):

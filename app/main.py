@@ -10,8 +10,8 @@ import numpy as np
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
+import remote
 import simulation
-from cpu_window import CpuWindow
 from range_window import RangeWindow
 from takeoff_window import TakeoffWindow
 from timers import Timers
@@ -60,16 +60,16 @@ class Slider:
 
 
 class WindTunnelApp:
-    def __init__(self, root, accuracy=1.0):
+    def __init__(self, root, accuracy=1.0, remote_settings=None):
         self.root = root
         self.accuracy = accuracy
+        self.remote = remote_settings  # None runs the solver on this machine
         self.timers = Timers(root)
         self.log = RunLog().write
         self.solver = None
         self.results = None
         self.takeoff_window = None
         self.range_window = None
-        self.cpu_window = None
         self.started = 0.0
         self.next_steps = []  # buttons not yet tried, the first of which flashes
         self.flash_timer = None
@@ -249,7 +249,7 @@ class WindTunnelApp:
     # ---- Running the solver ----
 
     def start_simulation(self):
-        if not simulation.SOLVER.exists():
+        if self.remote is None and not simulation.SOLVER.exists():
             messagebox.showerror("Solver not found", "The solver has not been built. Please run ./install.sh")
             return
 
@@ -264,21 +264,17 @@ class WindTunnelApp:
 
         self.draw_decomposition()
         self.set_controls_enabled(False)
-        self.status.configure(text="Calculating airflow...")
         self.progress.pack(side="bottom", fill="x")
 
-        if self.cpu_window is not None:
-            self.cpu_window.close()
-        self.cpu_window = CpuWindow(
-            self.root, self.timers, simulation.solver_threads(), simulation.solver_cpus(), self.cpu_closed
-        )
-
+        config = simulation.solver_config(alpha, camber, thickness, self.accuracy)
         self.started = time.monotonic()
-        self.solver = simulation.SolverRun(simulation.solver_config(alpha, camber, thickness, self.accuracy))
+        if self.remote is not None:
+            self.status.configure(text=f"Calculating airflow on\n{self.remote.description()}...", justify="center")
+            self.solver = remote.RemoteSolverRun(self.remote, config)
+        else:
+            self.status.configure(text="Calculating airflow...")
+            self.solver = simulation.SolverRun(config)
         self.timers.after(50, self.check_solver)
-
-    def cpu_closed(self):
-        self.cpu_window = None
 
     def check_solver(self):
         if self.solver is None:
@@ -289,8 +285,6 @@ class WindTunnelApp:
             return
 
         solver, self.solver = self.solver, None
-        if self.cpu_window is not None:
-            self.cpu_window.finish()
         self.progress.pack_forget()
         self.status.configure(text="")
         self.set_controls_enabled(True)
@@ -390,8 +384,6 @@ class WindTunnelApp:
     def close(self):
         if self.solver is not None:
             self.solver.cleanup()
-        if self.cpu_window is not None:
-            self.cpu_window.close()
         self.root.destroy()
 
 
@@ -411,10 +403,25 @@ def main():
         help="scales the solver's grid and iterations (default 1). Run time grows with the "
         "fourth power of this, so 2 takes about 16 times as long and 0.5 about a sixteenth.",
     )
+    parser.add_argument(
+        "--remote",
+        nargs="?",
+        const=remote.DEFAULT_CONFIG,
+        metavar="SETTINGS",
+        help="run the solver on another machine over ssh, with mpiexec or Slurm, using the settings "
+        f"in this ini file (default {remote.DEFAULT_CONFIG}). See remote.example.ini.",
+    )
     args = parser.parse_args()
 
+    remote_settings = None
+    if args.remote is not None:
+        try:
+            remote_settings = remote.RemoteSettings.load(args.remote)
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(f"--remote: {error}")
+
     root = tk.Tk()
-    WindTunnelApp(root, args.accuracy)
+    WindTunnelApp(root, args.accuracy, remote_settings)
     root.mainloop()
 
 

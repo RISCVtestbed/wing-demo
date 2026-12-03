@@ -9,6 +9,7 @@ subroutine navier_stokes()
 
 
     use vars
+    use parallel
 
     implicit none
 
@@ -24,10 +25,12 @@ subroutine navier_stokes()
     vmax=1.
     vmax=vmax*vmax
 
+    !the vorticity's derivatives need the rows next to this process's strip
+    call haloswap(vort)
 
 
     !$OMP DO PRIVATE(uu,vv,v2,r,i, deltax, deltay, dwdx, dwdy)
-    do j=1,ny
+    do j=jlo,jhi
         do i=1,nx
             if (mask(i,j) .eq. 0) then
                 !advection
@@ -71,14 +74,14 @@ subroutine navier_stokes()
     !$OMP END DO
 
     !$OMP DO PRIVATE(j)
-    do j=1,ny
+    do j=jlo,jhi
         vort(:,j)=vort(:,j) + dw(:,j)*dt
     enddo
     !$OMP END DO
 
     !limit maximum vorticity
     !$OMP DO PRIVATE(i,j)
-    do j=1,ny
+    do j=jlo,jhi
         do i=1,nx
             if (vort(i,j) .gt. maxvort) vort(i,j) = maxvort
             if (vort(i,j) .lt. -maxvort) vort(i,j) = -maxvort

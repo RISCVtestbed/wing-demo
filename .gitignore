@@ -223,3 +223,6 @@ __marimo__/
 solver/windtunnel
 *.o
 *.mod
+solver/windtunnel-mpi
+solver/obj/
+solver/obj-mpi/

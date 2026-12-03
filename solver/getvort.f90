@@ -11,7 +11,7 @@ subroutine getvort()
     call getv() !get the velocity
 
 
-    do j=1,ny
+    do j=jlo,jhi
         do i=1,nx
             if (boundary(i,j) .ne. 0) vort(i,j) = real(boundary(i,j))*vortcoeff
         enddo

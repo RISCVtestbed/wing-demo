@@ -9,6 +9,7 @@ subroutine solver()
 !vorticity transport equation are iterated to determine the fluid flow.
 
     use vars
+    use parallel
     use omp_lib
 
     implicit none
@@ -27,7 +28,7 @@ subroutine solver()
 
     !write out the potential flow to file.
 
-    call writetofile("potential.dat")
+    call output("potential.dat")
 
 
 
@@ -47,10 +48,12 @@ subroutine solver()
 
 
 
-        print*,''
-        print*,"CFL (Reynolds, velocity)", cfl_r0, cfl_v
-        print *, "Timestep=",dt
-        print *, ""
+        if (rank .eq. 0) then
+            print*,''
+            print*,"CFL (Reynolds, velocity)", cfl_r0, cfl_v
+            print *, "Timestep=",dt
+            print *, ""
+        endif
 
         time=0.
         tstart=omp_get_wtime()
@@ -76,9 +79,11 @@ subroutine solver()
         !$OMP END PARALLEL
 
         tstop=omp_get_wtime()
-        print*,''
-        print*, "Time to complete =",tstop-tstart
-        print*,''
+        if (rank .eq. 0) then
+            print*,''
+            print*, "Time to complete =",tstop-tstart
+            print*,''
+        endif
 
         call getvort()
 
